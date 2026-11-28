@@ -605,3 +605,49 @@ test.describe('first-time visitors and choices', () => {
     await Promise.all([owner, viewer].map((u) => u.ctx.close()));
   });
 });
+
+test('new wishes: everything is new at first, then marked since the last visit and counted in the overview', async ({ browser }) => {
+  const owner = await newUser(browser, 'no');
+  const bob = await newUser(browser, 'nb');
+  const publish = async (title) => {
+    await owner.page.goto('/#/mine');
+    await owner.page.getByTestId('add-wish').click();
+    await owner.page.fill('input[name=title]', title);
+    await owner.page.getByRole('button', { name: 'Speichern' }).click();
+    await owner.page.getByTestId('toggle-publish').first().click();
+  };
+  await publish('Erster Wunsch');
+
+  // never opened: everything is new, and it is no longer new on the next visit
+  await bob.page.goto('/#/users');
+  await expect(card(bob.page, owner.name).getByTestId('new-count')).toContainText('1 neu');
+  await card(bob.page, owner.name).click();
+  await expect(bob.page.getByTestId('other-wish')).toHaveCount(1);
+  await expect(bob.page.getByTestId('new-badge')).toHaveCount(1);
+
+  // a wish published while bob is away: counted in the overview, marked in the list, gone on the next visit
+  await bob.page.goto('/#/mine');
+  await publish('Zweiter Wunsch');
+  await bob.page.goto('/#/users');
+  await expect(card(bob.page, owner.name).getByTestId('new-count')).toContainText('1 neu');
+  await card(bob.page, owner.name).click();
+  await expect(bob.page.getByTestId('new-badge')).toHaveCount(1);
+  await expect(bob.page.getByTestId('other-wish').filter({ hasText: 'Zweiter Wunsch' }).getByTestId('new-badge')).toBeVisible();
+  await bob.page.goto('/#/users');
+  await expect(card(bob.page, owner.name).getByTestId('new-count')).toHaveCount(0);
+  await card(bob.page, owner.name).click();
+  await expect(bob.page.getByTestId('other-wish')).toHaveCount(2);
+  await expect(bob.page.getByTestId('new-badge')).toHaveCount(0);
+
+  // the owner changes the wish afterwards: shown as changed (count in the overview and badge in the list)
+  await owner.page.goto('/#/mine');
+  await owner.page.getByRole('button', { name: 'Bearbeiten' }).first().click();
+  await owner.page.fill('input[name=quantity]', '3');
+  await owner.page.getByRole('button', { name: 'Speichern' }).click();
+  await expect(owner.page.getByTestId('qty-badge')).toBeVisible();
+  await bob.page.goto('/#/users');
+  await expect(card(bob.page, owner.name).getByTestId('new-count')).toContainText('1 neu oder geändert');
+  await card(bob.page, owner.name).click();
+  await expect(bob.page.getByTestId('changed-badge')).toHaveCount(1);
+  await expect(bob.page.getByTestId('new-badge')).toHaveCount(0);
+});

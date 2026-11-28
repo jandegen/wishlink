@@ -11,6 +11,11 @@
  * - Claim data and ideas are only returned by `listWishesForViewer`, which refuses to serve a user's own list.
  * - Administrators have no wishes and cannot see anyone's: they are neither listed as owners nor allowed viewers.
  */
+const TS_NOW = "strftime('%Y-%m-%d %H:%M:%f', 'now')"; // millisecond precision, sorts like the plain datetime() values
+// Baseline of a list the viewer has never opened: everything counts as new (also for data from before this feature).
+const NEVER_SEEN = '1970-01-01 00:00:00';
+const TS_FORMAT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,3})?$/;
+
 function createRepo(db) {
   const q = (sql) => db.prepare(sql);
 
@@ -65,10 +70,22 @@ function createRepo(db) {
                     WHERE s.token_hash = ? AND s.expires_at > ?`),
     deleteSession: q('DELETE FROM sessions WHERE token_hash = ?'),
     purgeSessions: q('DELETE FROM sessions WHERE expires_at <= ?'),
+    touchWish: q(`UPDATE wishes SET updated_at = ${TS_NOW} WHERE id = ?`),
+    nowTs: q(`SELECT ${TS_NOW} AS t`),
+    viewSeen: q('SELECT seen_at FROM list_views WHERE viewer_id = ? AND owner_id = ?'),
+    markSeen: q(`INSERT INTO list_views (viewer_id, owner_id, seen_at) VALUES (?, ?, ?)
+                 ON CONFLICT(viewer_id, owner_id) DO UPDATE SET seen_at = MAX(seen_at, excluded.seen_at)`),
+    // Wishes (and ideas of others) that became visible after the viewer last looked at that list (never opened: all of them).
+    newCounts: q(`SELECT w.owner_id, COUNT(*) AS n FROM wishes w
+                  LEFT JOIN list_views v ON v.owner_id = w.owner_id AND v.viewer_id = ?
+                  WHERE w.published = 1 AND (w.suggested_by IS NULL OR w.suggested_by != ?)
+                    AND (w.published_at > COALESCE(v.seen_at, '${NEVER_SEEN}') OR w.updated_at > COALESCE(v.seen_at, '${NEVER_SEEN}'))
+                  GROUP BY w.owner_id`),
     insertWish: q('INSERT INTO wishes (owner_id, title, description, priority, quantity) VALUES (?, ?, ?, ?, ?)'),
-    insertIdea: q('INSERT INTO wishes (owner_id, title, description, priority, quantity, published, suggested_by) VALUES (?, ?, ?, ?, ?, 1, ?)'),
+    insertIdea: q(`INSERT INTO wishes (owner_id, title, description, priority, quantity, published, published_at, suggested_by)
+                 VALUES (?, ?, ?, ?, ?, 1, ${TS_NOW}, ?)`),
     ideaById: q('SELECT * FROM wishes WHERE id = ? AND suggested_by = ?'),
-    updateIdea: q(`UPDATE wishes SET title = ?, description = ?, priority = ?, quantity = ?, updated_at = datetime('now')
+    updateIdea: q(`UPDATE wishes SET title = ?, description = ?, priority = ?, quantity = ?
                    WHERE id = ? AND suggested_by = ?`),
     deleteIdea: q('DELETE FROM wishes WHERE id = ? AND suggested_by = ?'),
     linksOfWish: q('SELECT * FROM wish_links WHERE wish_id = ? ORDER BY position, id'),
@@ -86,9 +103,10 @@ function createRepo(db) {
     ownWishes: q(`SELECT * FROM wishes WHERE owner_id = ? AND suggested_by IS NULL
                   ORDER BY priority ASC, created_at DESC, id DESC`),
     ownWish: q('SELECT * FROM wishes WHERE id = ? AND owner_id = ? AND suggested_by IS NULL'),
-    updateWish: q(`UPDATE wishes SET title = ?, description = ?, priority = ?, quantity = ?,
-                   updated_at = datetime('now') WHERE id = ? AND owner_id = ? AND suggested_by IS NULL`),
-    setPublished: q(`UPDATE wishes SET published = ?, updated_at = datetime('now')
+    updateWish: q(`UPDATE wishes SET title = ?, description = ?, priority = ?, quantity = ?
+                   WHERE id = ? AND owner_id = ? AND suggested_by IS NULL`),
+    setPublished: q(`UPDATE wishes SET published_at = CASE WHEN ? = 1 AND published = 0 THEN ${TS_NOW} ELSE published_at END,
+                     published = ?, updated_at = ${TS_NOW}
                      WHERE id = ? AND owner_id = ? AND suggested_by IS NULL`),
     deleteWish: q('DELETE FROM wishes WHERE id = ? AND owner_id = ? AND suggested_by IS NULL'),
     wishById: q('SELECT * FROM wishes WHERE id = ?'),
@@ -148,6 +166,18 @@ function createRepo(db) {
     return pending;
   }
 
+  /** Applies a wish update (`apply` runs the UPDATE statement) and marks the wish as changed only if something really changed. */
+  function updateTracked(id, w, apply) {
+    const old = stmts.wishById.get(id);
+    const oldLinks = stmts.linksOfWish.all(id).map((l) => l.url).join('\n');
+    if (apply().changes === 0) return null;
+    const pending = syncLinks(id, w.links || []);
+    const same = old.title === w.title && old.description === w.description && old.priority === w.priority
+      && old.quantity === (w.quantity ?? 1) && oldLinks === (w.links || []).join('\n');
+    if (!same) stmts.touchWish.run(id);
+    return pending;
+  }
+
   return {
     getTheme: () => q("SELECT value FROM instance_settings WHERE key = 'theme'").get()?.value || 'default',
     setTheme: (theme) => q("INSERT INTO instance_settings (key, value) VALUES ('theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(theme),
@@ -195,8 +225,7 @@ function createRepo(db) {
     },
     /** Returns null if not owned, else the ids of links that still need a preview. */
     updateWish(id, ownerId, w) {
-      if (stmts.updateWish.run(w.title, w.description, w.priority, w.quantity ?? 1, id, ownerId).changes === 0) return null;
-      return syncLinks(id, w.links || []);
+      return updateTracked(id, w, () => stmts.updateWish.run(w.title, w.description, w.priority, w.quantity ?? 1, id, ownerId));
     },
     getLink: (id) => stmts.linkById.get(id),
     pendingLinkIds: () => stmts.pendingLinks.all().map((r) => r.id),
@@ -204,19 +233,39 @@ function createRepo(db) {
       if (preview) stmts.setLinkPreview.run('ok', preview.title, preview.description, preview.image, preview.siteName, id);
       else stmts.setLinkPreview.run('failed', null, null, null, null, id);
     },
-    setPublished: (id, ownerId, published) => stmts.setPublished.run(published ? 1 : 0, id, ownerId).changes > 0,
+    setPublished: (id, ownerId, published) => stmts.setPublished.run(published ? 1 : 0, published ? 1 : 0, id, ownerId).changes > 0,
     deleteWish: (id, ownerId) => stmts.deleteWish.run(id, ownerId).changes > 0,
 
     // ---- viewer side ----
-    listOwnersWithPublished: (viewerId) => stmts.ownersWithPublished.all(viewerId).map((r) => ({
-      id: r.id, username: r.username, firstName: r.first_name, lastName: r.last_name, wishCount: r.wish_count,
-    })),
+    listOwnersWithPublished(viewerId) {
+      const fresh = new Map(stmts.newCounts.all(viewerId, viewerId).map((r) => [r.owner_id, r.n]));
+      return stmts.ownersWithPublished.all(viewerId).map((r) => ({
+        id: r.id, username: r.username, firstName: r.first_name, lastName: r.last_name, wishCount: r.wish_count,
+        newCount: fresh.get(r.id) || 0,
+      }));
+    },
+
+    /**
+     * Records that `viewerId` has seen `ownerId`'s list as of `asOf` (the `asOf` the list was served with, so wishes that
+     * appeared in between stay new). Only ever moves forward. Returns false for an unknown / own / admin owner.
+     */
+    markListSeen(ownerId, viewerId, asOf) {
+      const owner = stmts.userById.get(ownerId);
+      if (!owner || owner.is_admin || ownerId === viewerId || typeof asOf !== 'string' || !TS_FORMAT.test(asOf)) return false;
+      stmts.markSeen.run(viewerId, ownerId, asOf);
+      return true;
+    },
 
     /** Returns null if owner does not exist or is the viewer themself (owners must never see claims). */
-    listWishesForViewer(ownerId, viewerId) {
+    listWishesForViewer(ownerId, viewerId, since = null) {
       if (ownerId === viewerId) return null;
       const owner = stmts.userById.get(ownerId);
       if (!owner || owner.is_admin) return null;
+      // "New" = visible since the viewer last looked. The client passes the baseline of its open view back (`since`) so the
+      // markers survive live refreshes; a list never opened has everything new. Ideas the viewer added themself are never new.
+      const asOf = stmts.nowTs.get().t;
+      const baseline = (typeof since === 'string' && TS_FORMAT.test(since) && since)
+        || stmts.viewSeen.get(viewerId, ownerId)?.seen_at || NEVER_SEEN;
       const links = groupLinks(stmts.linksOfOwnerPublished.all(ownerId));
       const claims = new Map();
       for (const c of stmts.claimsForWishes.all(ownerId)) {
@@ -234,8 +283,13 @@ function createRepo(db) {
       const taken = (list) => list.filter((c) => c.type !== 'contribute').reduce((n, c) => n + c.amount, 0);
       return {
         owner: { id: owner.id, username: owner.username, firstName: owner.first_name, lastName: owner.last_name },
+        since: baseline,
+        asOf,
         wishes: stmts.publishedWishesOf.all(ownerId).map((w) => ({
           ...wishDto(w, links.get(w.id) || []),
+          isNew: w.suggested_by !== viewerId && Boolean(w.published_at) && w.published_at > baseline,
+          // edited since the viewer last looked (a wish that is new anyway is just "new")
+          isChanged: w.suggested_by !== viewerId && !(w.published_at > baseline) && w.updated_at > baseline,
           suggestedBy: w.suggested_by
             ? { id: w.suggested_by, username: w.s_user, firstName: w.s_first, lastName: w.s_last } : null,
           claims: claims.get(w.id) || [],
@@ -260,8 +314,7 @@ function createRepo(db) {
     },
     /** Only the suggester may change an idea. Returns null if not theirs, else the ids needing a preview. */
     updateIdea(id, suggesterId, w) {
-      if (stmts.updateIdea.run(w.title, w.description, w.priority, w.quantity ?? 1, id, suggesterId).changes === 0) return null;
-      return syncLinks(id, w.links || []);
+      return updateTracked(id, w, () => stmts.updateIdea.run(w.title, w.description, w.priority, w.quantity ?? 1, id, suggesterId));
     },
     deleteIdea: (id, suggesterId) => stmts.deleteIdea.run(id, suggesterId).changes > 0,
 

@@ -104,6 +104,9 @@ textarea { resize: vertical; }
 .pill.prio1 { color: #c8203f; } .pill.prio2 { color: #5b3fd6; } .pill.prio3 { color: #5c6684; }
 .pill.draft { color: #6a7088; } .pill.live { color: #0b8a58; }
 .pill.idea-pill { color: #a05a00; }
+.pill.new-pill { background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: var(--primary-text); }
+.tile.is-new { outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: -2px; }
+.user-tile .new-pill { margin-top: .2rem; }
 .tile .body { padding: 1rem 1.1rem .4rem; display: flex; flex-direction: column; gap: .5rem; }
 .tile .desc { color: var(--muted); font-size: .92rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
 .tile .foot { padding: .75rem 1.1rem 1rem; display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }

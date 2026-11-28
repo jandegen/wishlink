@@ -61,6 +61,19 @@ The lists of other users (`#/users`, `#/users/:id`) re-fetch their own endpoint 
 back to the foreground) and re-render only if the response changed. They stay untouched while a dialog is open, a field has focus or a comment
 is being typed, and keep the scroll position. No extra endpoint, no push channel: the privacy rules of the normal endpoints apply unchanged.
 
+## New wishes
+
+Per viewer and list the table `list_views(viewer_id, owner_id, seen_at)` remembers when the list was last seen. A wish is *new* when
+`wishes.published_at` (set on every unpublished -> published change, and when an idea is created) is later than that. Ideas the viewer added
+themself are never new; a list the viewer never opened has no row and counts as seen in 1970, so everything on it is new (also wishes that
+existed before this feature, whose `published_at` is backfilled from `created_at`). `GET /users` returns `newCount` per person; `GET /users/:id/wishes`
+returns `isNew` per wish plus `since` (the baseline) and `asOf` (server time). The client sends the baseline back (`?since=`) on refreshes so
+the markers survive live updates, and reports `POST /users/:id/seen {asOf}` after rendering: `seen_at` only moves forward and only to `asOf`, so
+a wish published between response and report stays new.
+A wish or idea that was *edited* since then (`updated_at`, bumped only when title, description, priority, quantity or the links really
+changed) is flagged `isChanged` and counted in `newCount` too; a wish that is new anyway is just new. Ideas the viewer edited themself are
+never flagged. The owner never gets any of this.
+
 ## Ideas
 
 An idea is a row in `wishes` with `suggested_by` set (`owner_id` = the person it is for, `published` = 1). Every owner-side query and

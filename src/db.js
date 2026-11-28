@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS claims (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (wish_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS list_views (
+  viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (viewer_id, owner_id)
+);
 `;
 
 const USER_COLUMNS = 'id, username, first_name, last_name, email, password_hash, oidc_sub, is_admin, created_at';
@@ -140,6 +146,12 @@ function openDatabase(file) {
   if (!db.prepare('PRAGMA table_info(wishes)').all().some((c) => c.name === 'suggested_by')) {
     db.exec('ALTER TABLE wishes ADD COLUMN suggested_by INTEGER REFERENCES users(id) ON DELETE CASCADE');
   }
+  // Migration: when a wish became visible to others (set on every unpublished -> published change; ideas on creation).
+  // Drives the "new" markers. Wishes that are already published count as published when they were created.
+  if (!db.prepare('PRAGMA table_info(wishes)').all().some((c) => c.name === 'published_at')) {
+    db.exec('ALTER TABLE wishes ADD COLUMN published_at TEXT');
+  }
+  db.exec('UPDATE wishes SET published_at = created_at WHERE published = 1 AND published_at IS NULL');
   // Migrate the legacy single `wishes.url` into wish_links (idempotent).
   db.exec(`INSERT INTO wish_links (wish_id, url, position)
            SELECT id, url, 0 FROM wishes WHERE url IS NOT NULL AND url != '';

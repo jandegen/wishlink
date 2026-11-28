@@ -267,9 +267,15 @@ function createApp({ db, config, oidcClient, rateLimiter, previewFetcher }) {
   api.get('/users', requireMember, (req, res) => res.json({ users: repo.listOwnersWithPublished(req.user.id) }));
 
   api.get('/users/:id/wishes', requireMember, (req, res) => {
-    const data = repo.listWishesForViewer(idParam(req), req.user.id);
+    const data = repo.listWishesForViewer(idParam(req), req.user.id, req.query.since);
     if (!data) throw new HttpError(404, 'not_found');
     res.json(data);
+  });
+
+  // The viewer has looked at this list (as of `asOf` from the response): wishes published later remain "new".
+  api.post('/users/:id/seen', requireMember, (req, res) => {
+    if (!repo.markListSeen(idParam(req), req.user.id, req.body?.asOf)) throw new HttpError(404, 'not_found');
+    res.status(204).end();
   });
 
   // ---------- ideas: wishes added by someone else for a user; never visible to that user ----------

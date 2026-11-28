@@ -440,7 +440,8 @@
         ? h('div', { class: 'empty-state' }, h('div', { class: 'big' }, '🎈'), t('others.empty'))
         : h('div', { class: 'grid' }, users.map((u) => h('a', { class: 'tile user-tile', href: `#/users/${u.id}`, 'data-testid': 'user-card' },
           avatar(u, 'lg'), h('h3', {}, fullName(u)), h('span', { class: 'muted' }, `@${u.username}`),
-          h('span', { class: 'pill prio2 count' }, t(u.wishCount === 1 ? 'others.count.one' : 'others.count', { count: u.wishCount }))))),
+          h('span', { class: 'pill prio2 count' }, t(u.wishCount === 1 ? 'others.count.one' : 'others.count', { count: u.wishCount })),
+          u.newCount > 0 && h('span', { class: 'pill new-pill', 'data-testid': 'new-count' }, `✨ ${t('new.count', { count: u.newCount })}`)))),
     ]);
     live(() => api('GET', '/users'), data, () => usersView());
   }
@@ -455,13 +456,18 @@
       celebrate && h('div', { class: 'gift-confetti', 'aria-hidden': 'true' }, Array.from({ length: 7 }, () => h('i'))));
   }
 
-  async function userWishesView(id, attempt = 0) {
+  // `since` = what counted as "seen" when this list was opened; kept across refreshes so the "new" markers stay.
+  async function userWishesView(id, attempt = 0, since = null) {
     if (Number(id) === user.id) { location.replace('#/mine'); return; }
-    const data = await api('GET', `/users/${id}/wishes`);
+    const url = () => `/users/${id}/wishes${since ? `?since=${encodeURIComponent(since)}` : ''}`;
+    const data = await api('GET', url());
+    since = data.since;
     const { owner, wishes } = data;
+    // Opening the list counts as having seen it (as of this response); wishes published later stay new.
+    api('POST', `/users/${id}/seen`, { asOf: data.asOf }).catch(() => {});
     const celebrateId = celebratingWishId;
     celebratingWishId = null;
-    const refresh = () => userWishesView(id);
+    const refresh = () => userWishesView(id, 0, since);
     layout('users', [
       h('a', { class: 'back', href: '#/users' }, t('others.back')),
       h('div', { class: 'page-head' }, h('div', { class: 'row' }, avatar(owner, 'lg'),
@@ -513,8 +519,9 @@
           const idea = w.suggestedBy;
           const myIdea = idea && idea.id === user.id;
           const gifted = w.claims.some((c) => c.type === 'gift');
-          return h('article', { class: `tile${idea ? ' idea' : ''}${gifted ? ' has-gift' : ''}`, 'data-testid': 'other-wish' },
-            cover(w, [h('span', { class: 'pill-group' }, prioPill(w), qtyPill(w)), idea && h('span', { class: 'pill idea-pill', 'data-testid': 'idea-badge' }, `💡 ${(myIdea ? t('idea.byYou') : t('idea.by', { name: fullName(idea) }))}`)], gifted ? giftMoment(w, celebrateId === w.id) : null),
+          return h('article', { class: `tile${idea ? ' idea' : ''}${gifted ? ' has-gift' : ''}${w.isNew || w.isChanged ? ' is-new' : ''}`, 'data-testid': 'other-wish' },
+            cover(w, [h('span', { class: 'pill-group' }, prioPill(w), qtyPill(w), w.isNew && h('span', { class: 'pill new-pill', 'data-testid': 'new-badge' }, `✨ ${t('new.badge')}`),
+              w.isChanged && h('span', { class: 'pill new-pill', 'data-testid': 'changed-badge' }, `✏️ ${t('new.changed')}`)), idea && h('span', { class: 'pill idea-pill', 'data-testid': 'idea-badge' }, `💡 ${(myIdea ? t('idea.byYou') : t('idea.by', { name: fullName(idea) }))}`)], gifted ? giftMoment(w, celebrateId === w.id) : null),
             wishBody(w),
             h('div', { class: 'foot' },
               myIdea && h('div', { class: 'row owner-actions' },
@@ -541,8 +548,8 @@
               commentSection(w, owner, refresh)));
         })),
     ]);
-    pollPending(wishes, () => userWishesView(id, attempt + 1), attempt);
-    live(() => api('GET', `/users/${id}/wishes`), data, () => userWishesView(id));
+    pollPending(wishes, () => userWishesView(id, attempt + 1, since), attempt);
+    live(() => api('GET', url()).then(({ asOf, ...rest }) => rest), (({ asOf, ...rest }) => rest)(data), () => userWishesView(id, 0, since));
   }
 
 
