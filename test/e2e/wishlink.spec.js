@@ -486,6 +486,48 @@ test('comments are visible to everybody except the owner; contributions can stat
   await Promise.all([owner, bob, carol].map((u) => u.ctx.close()));
 });
 
+test('lists update live: claims, remaining stock and comments of others appear without reloading', async ({ browser }) => {
+  const owner = await newUser(browser, 'lo');
+  const bob = await newUser(browser, 'lb');
+  const carol = await newUser(browser, 'lc');
+  await owner.page.getByTestId('add-wish').click();
+  await owner.page.fill('input[name=title]', 'Teller');
+  await owner.page.getByTestId('wish-quantity').fill('4');
+  await owner.page.getByRole('button', { name: 'Speichern' }).click();
+  await owner.page.getByTestId('toggle-publish').click();
+  await expect(owner.page.getByTestId('my-wish')).toContainText('Freigegeben');
+
+  await bob.page.goto('/#/users');
+  await card(bob.page, owner.name).click();
+  await expect(bob.page.getByTestId('stock')).toContainText('0 von 4 vergeben');
+  await carol.page.goto('/#/users');
+  await card(carol.page, owner.name).click();
+  await carol.page.getByTestId('claim-amount').fill('3');
+  await carol.page.getByTestId('claim-gift').click();
+  await expect(carol.page.getByTestId('stock')).toContainText('3 von 4 vergeben');
+
+  // bob does not reload; the next check (here triggered like when the tab comes back to the foreground) shows it
+  await bob.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(bob.page.getByTestId('stock')).toContainText('3 von 4 vergeben');
+  await expect(bob.page.getByTestId('claims')).toContainText(`${carol.name} Tester (schenkt 3×)`);
+
+  // a comment appears by the regular timer, without any trigger
+  await carol.page.getByTestId('comments').locator('summary').click();
+  await carol.page.getByTestId('comment-input').fill('Hallo zusammen');
+  await carol.page.getByTestId('comment-submit').click();
+  await bob.page.getByTestId('comments').locator('summary').click();
+  await expect(bob.page.getByTestId('comments')).toContainText('Hallo zusammen', { timeout: 20000 });
+
+  // while bob is typing a reply nothing is thrown away, even if others change things
+  await bob.page.getByTestId('comment-input').fill('Antwort in Arbeit');
+  await carol.page.getByTestId('claim-gift').click(); // carol takes her gift back
+  await carol.page.getByTestId('claim-gift').click();
+  await bob.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await bob.page.waitForTimeout(500);
+  await expect(bob.page.getByTestId('comment-input')).toHaveValue('Antwort in Arbeit');
+  await Promise.all([owner, bob, carol].map((u) => u.ctx.close()));
+});
+
 test.describe('first-time visitors and choices', () => {
   test('login page explains what to do: clear "create account" button, no e-mail, privacy notice with the operator', async ({ page }) => {
     await page.goto('/');

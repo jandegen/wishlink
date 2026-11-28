@@ -55,6 +55,12 @@ owner-side query touches the table, and the owner cannot comment on or delete an
 comment; deleting the author or the wish removes it. A `contribute` claim may carry `contribution_cents` (optional); it is shown to other users
 only and never counts against the quantity.
 
+## Live updates
+
+The lists of other users (`#/users`, `#/users/:id`) re-fetch their own endpoint every 8 s while the tab is visible (and at once when it comes
+back to the foreground) and re-render only if the response changed. They stay untouched while a dialog is open, a field has focus or a comment
+is being typed, and keep the scroll position. No extra endpoint, no push channel: the privacy rules of the normal endpoints apply unchanged.
+
 ## Ideas
 
 An idea is a row in `wishes` with `suggested_by` set (`owner_id` = the person it is for, `published` = 1). Every owner-side query and

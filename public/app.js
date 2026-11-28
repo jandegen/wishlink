@@ -14,6 +14,9 @@
   let theme = 'default';
   let celebratingWishId = null;
   let pollTimer = null;
+  const LIVE_MS = 8000; // how often an open list checks for changes made by others
+  let liveTimer = null;
+  let liveCheck = null;
   const openComments = new Set(); // wish ids whose comment section is expanded (survives re-rendering)
   const root = document.getElementById('app');
 
@@ -155,6 +158,35 @@
       h('h3', {}, w.title),
       w.description && h('p', { class: 'desc' }, w.description),
       w.links.length > 0 && h('div', { class: 'links' }, w.links.map(linkItem)));
+  }
+
+  /** True while the user is typing / has a dialog open / an unsent comment: a re-render would throw that away. */
+  function busy() {
+    const a = document.activeElement;
+    return Boolean(document.querySelector('dialog[open]'))
+      || Boolean(a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName))
+      || [...document.querySelectorAll('textarea')].some((x) => x.value.trim());
+  }
+
+  /**
+   * Live updates: periodically fetches the same data the view was rendered from and re-renders only if it changed
+   * (claims, remaining stock, comments, counts made by others). Paused in background tabs and while the user is busy;
+   * the scroll position is kept. `route()` stops it when the user navigates away.
+   */
+  function live(fetcher, data, render) {
+    clearInterval(liveTimer);
+    const signature = JSON.stringify(data);
+    liveCheck = async () => {
+      if (document.hidden || busy()) return;
+      try {
+        const next = await fetcher();
+        if (JSON.stringify(next) === signature || busy()) return;
+        const y = window.scrollY;
+        await render();
+        window.scrollTo(0, y);
+      } catch (e) { if (e.status === 401) route(); }
+    };
+    liveTimer = setInterval(liveCheck, LIVE_MS);
   }
 
   /** Re-runs `reload` a few times while link previews are still being generated server-side. */
@@ -400,7 +432,8 @@
   }
 
   async function usersView() {
-    const { users } = await api('GET', '/users');
+    const data = await api('GET', '/users');
+    const { users } = data;
     layout('users', [
       h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, t('others.title')), h('p', { class: 'sub' }, t('others.subtitle')))),
       users.length === 0
@@ -409,6 +442,7 @@
           avatar(u, 'lg'), h('h3', {}, fullName(u)), h('span', { class: 'muted' }, `@${u.username}`),
           h('span', { class: 'pill prio2 count' }, t(u.wishCount === 1 ? 'others.count.one' : 'others.count', { count: u.wishCount }))))),
     ]);
+    live(() => api('GET', '/users'), data, () => usersView());
   }
 
   // Rendered only from the viewer's claims; never used for the owner's cards.
@@ -423,7 +457,8 @@
 
   async function userWishesView(id, attempt = 0) {
     if (Number(id) === user.id) { location.replace('#/mine'); return; }
-    const { owner, wishes } = await api('GET', `/users/${id}/wishes`);
+    const data = await api('GET', `/users/${id}/wishes`);
+    const { owner, wishes } = data;
     const celebrateId = celebratingWishId;
     celebratingWishId = null;
     const refresh = () => userWishesView(id);
@@ -507,6 +542,7 @@
         })),
     ]);
     pollPending(wishes, () => userWishesView(id, attempt + 1), attempt);
+    live(() => api('GET', `/users/${id}/wishes`), data, () => userWishesView(id));
   }
 
 
@@ -646,6 +682,8 @@
   // ---------- routing ----------
   async function route() {
     clearTimeout(pollTimer);
+    clearInterval(liveTimer);
+    liveCheck = null;
     await syncTheme();
     const hash = location.hash || '#/';
     try {
@@ -675,7 +713,7 @@
     try { const c = await api('GET', '/auth/config'); oidcEnabled = c.oidc; operator = c.operator; } catch { /* ignore */ }
     try { user = (await api('GET', '/auth/me')).user; } catch { user = null; }
     window.addEventListener('hashchange', route);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTheme(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncTheme(); if (liveCheck) liveCheck(); } }); // catch up when the tab comes back
     setInterval(() => { if (!document.hidden) syncTheme(); }, 60000);
     route();
   }
